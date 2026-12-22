@@ -46,7 +46,9 @@ export const WhatsAppDrawer: React.FC<WhatsAppDrawerProps> = ({
 
   const template = WHATSAPP_TEMPLATES.find((t) => t.id === selectedId) || WHATSAPP_TEMPLATES[0];
   const message = renderTemplateMessage(template, customer, companyName, discountPct);
-  const whatsappUrl = buildWhatsappUrl(customer.phone, message);
+  const normalizedPhone = (customer.phone_normalized || customer.phone || '').trim();
+  const hasPhone = normalizedPhone.length >= 7;
+  const whatsappUrl = hasPhone ? buildWhatsappUrl(normalizedPhone, message) : '#';
 
   const handleCopy = async () => {
     try {
@@ -89,9 +91,11 @@ export const WhatsAppDrawer: React.FC<WhatsAppDrawerProps> = ({
               <span className="truncate">التفاوض والتحصيل — واتساب</span>
             </h2>
             <p className="mt-0.5 truncate text-xs text-[#94A8C4]">
-              {customer.customer_name}
+              {customer.customer_name_ar || customer.customer_name}
               <span className="mx-1.5" aria-hidden="true">·</span>
-              <span className="font-mono" dir="ltr">{customer.phone || 'بدون رقم'}</span>
+              <span className="font-mono" dir="ltr">
+                {hasPhone ? normalizedPhone : 'رقم الهاتف مفقود'}
+              </span>
             </p>
           </div>
           <button
@@ -106,6 +110,12 @@ export const WhatsAppDrawer: React.FC<WhatsAppDrawerProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {!hasPhone && (
+            <div className="rounded-lg border border-amber-400/40 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-200">
+              لا يوجد رقم هاتف موحد (<span className="font-mono">phone_normalized</span>) لهذا العميل. تم تعطيل الإرسال المباشر عبر واتساب — يمكنك نسخ الرسالة أو تحديث رقم الهاتف أولاً.
+            </div>
+          )}
+
           {/* Template Selector */}
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-[#94A8C4]">اختر قالب التفاوض</span>
@@ -191,15 +201,26 @@ export const WhatsAppDrawer: React.FC<WhatsAppDrawerProps> = ({
 
         {/* Sticky Actions */}
         <div className="flex flex-col gap-2 border-t border-slate-400/15 bg-[#0E1E36] px-5 py-3.5 sm:flex-row">
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition-colors hover:bg-emerald-500"
-          >
-            <ExternalLink className="h-4 w-4" />
-            <span>فتح في واتساب</span>
-          </a>
+          {hasPhone ? (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition-colors hover:bg-emerald-500"
+            >
+              <ExternalLink className="h-4 w-4" />
+              <span>فتح في واتساب</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              disabled
+              className="inline-flex min-h-[44px] flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-lg bg-slate-700/60 px-4 text-sm font-semibold text-slate-400"
+            >
+              <MessageCircle className="h-4 w-4" />
+              <span>رقم الهاتف مفقود</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSaveFollowup}

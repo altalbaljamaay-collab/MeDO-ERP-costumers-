@@ -52,9 +52,27 @@ const ARABIC_INDIC_MAP: Record<string, string> = {
 export function sanitizeNumericString(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   let str = String(raw).trim();
-  str = str.replace(/[٠-٩۰-۹٫٬،]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch);
+  // Detect accounting parentheses negative format: (1,234.50)
+  const isParenNegative = /^\(.*\)$/.test(str);
+  if (isParenNegative) {
+    str = str.slice(1, -1).trim();
+  }
+  // Convert Arabic-Indic digits & separators and Unicode minus signs
+  str = str
+    .replace(/[٠-٩۰-۹٫٬،]/g, (ch) => ARABIC_INDIC_MAP[ch] ?? ch)
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .replace(/[\u200E\u200F\u202A-\u202E\u061C\uFEFF]/g, '');
+  // Handle trailing minus sign (common in RTL accounting exports)
+  let isNegative = isParenNegative;
+  if (str.endsWith('-')) {
+    isNegative = true;
+    str = str.slice(0, -1);
+  } else if (str.startsWith('-')) {
+    isNegative = true;
+    str = str.slice(1);
+  }
   // Remove common currency text markers
-  str = str.replace(/ر\.?ي|ر\.?س|ريال|دولار|YER|SAR|USD|\$/gi, '');
+  str = str.replace(/ر\.?ي|ر\.?س|ريال|دولار|دائن|مدين|YER|SAR|USD|\$/gi, '');
   str = str.replace(/\s+/g, '');
   // Treat commas as thousands separators when dot also exists or comma followed by 3 digits
   if (str.includes('.') && str.includes(',')) {
@@ -64,7 +82,7 @@ export function sanitizeNumericString(raw: unknown): string {
   } else {
     str = str.replace(/,/g, '.');
   }
-  return str;
+  return isNegative && str ? `-${str}` : str;
 }
 
 export function parseSanitizedNumber(raw: unknown, fallback = 0): number {

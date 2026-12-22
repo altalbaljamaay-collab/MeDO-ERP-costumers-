@@ -32,7 +32,6 @@ import {
   type CurrencyCode,
   type CustomerWithCase,
   type OutboxRecord,
-  type RiskTier,
   type SettlementRpcPayload,
   type ToastMessage,
 } from './types/erp';
@@ -221,25 +220,13 @@ export default function App() {
     pushToast('success', 'تم توثيق المتابعة', `موعد المتابعة القادمة: ${nextFollowupDate}`);
   };
 
-  const handleCommitImport = async (
-    rows: Array<{
-      customer_code: string;
-      customer_name: string;
-      sector: string;
-      phone: string;
-      currency: CurrencyCode;
-      credit_limit: number;
-      current_receivable: number;
-      days_past_due: number;
-      risk_tier: RiskTier;
-    }>,
-  ) => {
+  const handleCommitImport = async (rows: Parameters<typeof upsertImportedCustomers>[1]) => {
     const res = await upsertImportedCustomers(tenantSlug, rows);
     await refreshData(tenantSlug);
     pushToast(
       'success',
-      'اكتمل استيراد العملاء',
-      `تمت إضافة ${res.inserted} حساب جديد وتحديث ${res.updated} حساب.`,
+      `اكتمل استيراد ${res.inserted + res.updated} سجل`,
+      `صافي الأرصدة: ${res.netSum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · أرصدة دائنة معزولة: ${res.creditQuarantined}`,
     );
     return res;
   };

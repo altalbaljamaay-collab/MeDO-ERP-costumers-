@@ -2,6 +2,7 @@ import type {
   AiRevenueAllocation,
   AiRevenueEntry,
   ArRecoveryLedgerEntry,
+  BalanceSide,
   BarterSettlement,
   CaseStatus,
   CollectionCase,
@@ -13,10 +14,11 @@ import type {
   SettlementRpcResult,
 } from '../types/erp';
 import { convertToBaseYer, DEFAULT_FX_RATES_TO_YER } from './currency';
+import { normalizeCustomerPhone } from './phone';
 import { createTenantSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
 const LEDGER_DB_NAME = 'medo_ar_ledger_db';
-const LEDGER_DB_VERSION = 1;
+const LEDGER_DB_VERSION = 2;
 
 interface StoreSchema {
   customers_ar: CustomerAr;
@@ -104,6 +106,28 @@ async function putManyToStore<K extends StoreName>(
   });
 }
 
+function hydrateCustomer(raw: Partial<CustomerAr> & Pick<CustomerAr, 'id' | 'tenant_slug' | 'customer_code' | 'customer_name' | 'currency' | 'credit_limit' | 'current_receivable' | 'is_credit_blocked' | 'created_at' | 'updated_at'>): CustomerAr {
+  const opening = typeof raw.opening_balance === 'number' ? raw.opening_balance : raw.current_receivable;
+  const side: BalanceSide =
+    raw.balance_side ||
+    (opening > 0 ? 'DEBIT_AR' : opening < 0 ? 'CREDIT_ADVANCE' : 'ZERO');
+  const phoneRes = normalizeCustomerPhone(raw.phone_raw ?? raw.phone ?? '');
+  return {
+    ...raw,
+    customer_name_ar: raw.customer_name_ar || raw.customer_name,
+    customer_name_en: raw.customer_name_en ?? null,
+    sector: raw.sector || 'تجارة عامة',
+    phone_raw: raw.phone_raw ?? (raw.phone || null),
+    phone_normalized: raw.phone_normalized !== undefined ? raw.phone_normalized : phoneRes.phoneNormalized || null,
+    phone: phoneRes.phoneNormalized || raw.phone || '',
+    address_text: raw.address_text ?? null,
+    opening_balance: opening,
+    balance_side: side,
+    is_derived_code: raw.is_derived_code ?? false,
+    is_derived_currency: raw.is_derived_currency ?? false,
+  };
+}
+
 function daysFromNow(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -119,54 +143,76 @@ function daysAgoIso(days: number): string {
 function buildSeedData() {
   const now = new Date().toISOString();
 
+  const makeSeedCustomer = (
+    c: Partial<CustomerAr> &
+      Pick<
+        CustomerAr,
+        | 'id'
+        | 'tenant_slug'
+        | 'customer_code'
+        | 'customer_name'
+        | 'sector'
+        | 'currency'
+        | 'credit_limit'
+        | 'current_receivable'
+        | 'is_credit_blocked'
+        | 'created_at'
+      >,
+  ): CustomerAr => hydrateCustomer({ ...c, updated_at: now });
+
   const customers: CustomerAr[] = [
     // Tenant 1: badr-main
-    {
+    makeSeedCustomer({
       id: 'badr-cust-001',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1001',
       customer_name: 'مؤسسة الصقر للتجارة والمواد الغذائية',
+      customer_name_en: 'Al-Saqr Trading Est.',
       sector: 'مواد غذائية وجملة',
       phone: '967771234501',
+      address_text: 'صنعاء - شارع الزبيري',
       currency: 'YER',
       credit_limit: 4000000,
+      opening_balance: 5850000,
       current_receivable: 5850000,
       is_credit_blocked: true,
-      notes: 'تجاوز سقف الائتمان منذ 45 يوماً — يفضل عرض مقايضة مخزنية أو خصم سداد فوري',
+      notes: 'تجاوز سقف الائتمان — يفضل عرض مقايضة مخزنية أو خصم سداد فوري',
       created_at: daysAgoIso(180),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-002',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1002',
       customer_name: 'شركة الرواد لمواد البناء والمقاولات',
+      customer_name_en: 'Al-Rowad Building Materials',
       sector: 'مقاولات ومواد بناء',
       phone: '967771234502',
+      address_text: 'صنعاء - شارع الستين',
       currency: 'SAR',
       credit_limit: 60000,
+      opening_balance: 48500,
       current_receivable: 48500,
       is_credit_blocked: false,
       notes: 'ملاءة جيدة — مستعد للتسوية النقدية مع خصم 3%',
       created_at: daysAgoIso(210),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-003',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1003',
       customer_name: 'مزارع الوادي الأخضر للمحاصيل',
       sector: 'زراعة ومحاصيل',
       phone: '967771234503',
+      address_text: 'ذمار - الطريق العام',
       currency: 'YER',
       credit_limit: 3000000,
+      opening_balance: 3920000,
       current_receivable: 3920000,
       is_credit_blocked: true,
       notes: 'مرشح مثالي للمقايضة العينية (بن / حبوب / منتجات موسمية)',
       created_at: daysAgoIso(140),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-004',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1004',
@@ -175,13 +221,13 @@ function buildSeedData() {
       phone: '967771234504',
       currency: 'USD',
       credit_limit: 15000,
+      opening_balance: 18400,
       current_receivable: 18400,
       is_credit_blocked: true,
       notes: 'تأخر دفعتين متتاليتين بالدولار',
       created_at: daysAgoIso(120),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-005',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1005',
@@ -190,13 +236,13 @@ function buildSeedData() {
       phone: '967771234505',
       currency: 'USD',
       credit_limit: 25000,
+      opening_balance: 12750,
       current_receivable: 12750,
       is_credit_blocked: false,
       notes: 'أفضلية تحصيل الفئة A — استجابة سريعة عبر واتساب',
       created_at: daysAgoIso(95),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-006',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1006',
@@ -205,44 +251,48 @@ function buildSeedData() {
       phone: '967771234506',
       currency: 'SAR',
       credit_limit: 35000,
+      opening_balance: 29800,
       current_receivable: 29800,
       is_credit_blocked: false,
       notes: 'يمكن تسوية جزء من المديونية بخدمات شحن',
       created_at: daysAgoIso(240),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-007',
       tenant_slug: 'badr-main',
       customer_code: 'AR-1007',
       customer_name: 'مركز تهامة للأدوات الصحية',
       sector: 'تجارة عامة',
-      phone: '967771234507',
+      phone: '',
+      phone_raw: null,
+      phone_normalized: null,
       currency: 'YER',
       credit_limit: 1800000,
+      opening_balance: 2150000,
       current_receivable: 2150000,
       is_credit_blocked: true,
-      notes: 'متأخر أكثر من 150 يوماً — قيد دراسة إعادة التصنيف كديون مشكوك فيها',
+      notes: 'بدون رقم هاتف مسجل — يجب استكمال بيانات التواصل',
       created_at: daysAgoIso(300),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'badr-cust-008',
       tenant_slug: 'badr-main',
-      customer_code: 'AR-1008',
-      customer_name: 'مخابز وحلويات السعيدة',
+      customer_code: 'MEDO-AR-0008',
+      customer_name: 'مخابز وحلويات السعيدة (دفعة مقدمة)',
       sector: 'مواد غذائية وجملة',
       phone: '967771234508',
       currency: 'YER',
-      credit_limit: 2200000,
-      current_receivable: 1480000,
+      credit_limit: 0,
+      opening_balance: -350000,
+      balance_side: 'CREDIT_ADVANCE',
+      current_receivable: 0,
       is_credit_blocked: false,
-      notes: 'التزام دوري منتظم مع تأخر طفيف',
+      is_derived_code: true,
+      notes: 'رصيد دائن / سلفة عميل — معزول للمراجعة المحاسبية ولا يُحتسب ضمن المتأخرات',
       created_at: daysAgoIso(90),
-      updated_at: now,
-    },
+    }),
     // Tenant 2: al-noor-branch (isolated by tenant_slug RLS)
-    {
+    makeSeedCustomer({
       id: 'noor-cust-001',
       tenant_slug: 'al-noor-branch',
       customer_code: 'NR-2001',
@@ -251,13 +301,13 @@ function buildSeedData() {
       phone: '967773334401',
       currency: 'USD',
       credit_limit: 40000,
+      opening_balance: 22600,
       current_receivable: 22600,
       is_credit_blocked: false,
       notes: 'حساب خاص بفرع مجموعة النور',
       created_at: daysAgoIso(110),
-      updated_at: now,
-    },
-    {
+    }),
+    makeSeedCustomer({
       id: 'noor-cust-002',
       tenant_slug: 'al-noor-branch',
       customer_code: 'NR-2002',
@@ -266,12 +316,12 @@ function buildSeedData() {
       phone: '967773334402',
       currency: 'SAR',
       credit_limit: 50000,
+      opening_balance: 64500,
       current_receivable: 64500,
       is_credit_blocked: true,
       notes: 'حساب متجاوز للسقف في فرع النور',
       created_at: daysAgoIso(160),
-      updated_at: now,
-    },
+    }),
   ];
 
   const cases: CollectionCase[] = [
@@ -282,6 +332,7 @@ function buildSeedData() {
       risk_tier: 'B',
       overdue_balance: 5850000,
       days_past_due: 52,
+      is_aging_classified: true,
       status: 'NEGOTIATING',
       next_followup_date: daysFromNow(2),
       last_template_id: 'conditional_schedule',
@@ -295,6 +346,7 @@ function buildSeedData() {
       risk_tier: 'A',
       overdue_balance: 48500,
       days_past_due: 24,
+      is_aging_classified: true,
       status: 'OPEN',
       next_followup_date: daysFromNow(1),
       last_template_id: 'cash_discount',
@@ -308,6 +360,7 @@ function buildSeedData() {
       risk_tier: 'B',
       overdue_balance: 3920000,
       days_past_due: 68,
+      is_aging_classified: true,
       status: 'BARTER_PENDING',
       next_followup_date: daysFromNow(3),
       last_template_id: 'barter_offer',
@@ -321,6 +374,7 @@ function buildSeedData() {
       risk_tier: 'C',
       overdue_balance: 18400,
       days_past_due: 97,
+      is_aging_classified: true,
       status: 'SCHEDULED',
       next_followup_date: daysFromNow(4),
       last_template_id: 'firm_reminder',
@@ -334,6 +388,7 @@ function buildSeedData() {
       risk_tier: 'A',
       overdue_balance: 12750,
       days_past_due: 16,
+      is_aging_classified: true,
       status: 'OPEN',
       next_followup_date: daysFromNow(1),
       last_template_id: null,
@@ -347,6 +402,7 @@ function buildSeedData() {
       risk_tier: 'B',
       overdue_balance: 29800,
       days_past_due: 41,
+      is_aging_classified: true,
       status: 'NEGOTIATING',
       next_followup_date: daysFromNow(5),
       last_template_id: 'barter_offer',
@@ -360,6 +416,7 @@ function buildSeedData() {
       risk_tier: 'D',
       overdue_balance: 2150000,
       days_past_due: 164,
+      is_aging_classified: true,
       status: 'DOUBTFUL',
       next_followup_date: daysFromNow(7),
       last_template_id: 'final_notice',
@@ -370,12 +427,13 @@ function buildSeedData() {
       id: 'case-badr-008',
       tenant_slug: 'badr-main',
       customer_id: 'badr-cust-008',
-      risk_tier: 'A',
-      overdue_balance: 1480000,
-      days_past_due: 19,
-      status: 'OPEN',
-      next_followup_date: daysFromNow(2),
-      last_template_id: 'firm_reminder',
+      risk_tier: 'UNCLASSIFIED',
+      overdue_balance: 0,
+      days_past_due: null,
+      is_aging_classified: false,
+      status: 'CREDIT_REVIEW',
+      next_followup_date: null,
+      last_template_id: null,
       assigned_collector: 'أحمد العولقي',
       updated_at: now,
     },
@@ -387,6 +445,7 @@ function buildSeedData() {
       risk_tier: 'A',
       overdue_balance: 22600,
       days_past_due: 21,
+      is_aging_classified: true,
       status: 'OPEN',
       next_followup_date: daysFromNow(2),
       last_template_id: null,
@@ -400,6 +459,7 @@ function buildSeedData() {
       risk_tier: 'C',
       overdue_balance: 64500,
       days_past_due: 105,
+      is_aging_classified: true,
       status: 'NEGOTIATING',
       next_followup_date: daysFromNow(3),
       last_template_id: 'conditional_schedule',
@@ -601,24 +661,28 @@ export async function fetchTenantCustomers(tenantSlug: string): Promise<Customer
 
       const caseMap = new Map<string, CollectionCase>();
       (caseRows || []).forEach((c) => caseMap.set(c.customer_id, c as CollectionCase));
-      return custRows.map((c) => ({
-        ...(c as CustomerAr),
-        caseData:
-          caseMap.get(c.id) ||
-          ({
-            id: `virtual-${c.id}`,
-            tenant_slug: tenantSlug,
-            customer_id: c.id,
-            risk_tier: 'B',
-            overdue_balance: c.current_receivable,
-            days_past_due: 0,
-            status: c.current_receivable === 0 ? 'SETTLED' : 'OPEN',
-            next_followup_date: null,
-            last_template_id: null,
-            assigned_collector: 'غير مسند',
-            updated_at: c.updated_at,
-          } as CollectionCase),
-      }));
+      return custRows.map((raw) => {
+        const c = hydrateCustomer(raw as CustomerAr);
+        return {
+          ...c,
+          caseData:
+            caseMap.get(c.id) ||
+            ({
+              id: `virtual-${c.id}`,
+              tenant_slug: tenantSlug,
+              customer_id: c.id,
+              risk_tier: 'UNCLASSIFIED',
+              overdue_balance: Math.max(0, c.current_receivable),
+              days_past_due: null,
+              is_aging_classified: false,
+              status: c.balance_side === 'CREDIT_ADVANCE' ? 'CREDIT_REVIEW' : c.current_receivable === 0 ? 'SETTLED' : 'OPEN',
+              next_followup_date: null,
+              last_template_id: null,
+              assigned_collector: 'غير مسند',
+              updated_at: c.updated_at,
+            } as CollectionCase),
+        };
+      });
     }
   }
 
@@ -627,30 +691,45 @@ export async function fetchTenantCustomers(tenantSlug: string): Promise<Customer
     getAllFromStore('collection_cases'),
   ]);
 
-  const customers = allCustomers.filter((c) => c.tenant_slug === tenantSlug);
+  const customers = allCustomers
+    .filter((c) => c.tenant_slug === tenantSlug)
+    .map((c) => hydrateCustomer(c));
+
   const caseMap = new Map<string, CollectionCase>();
   allCases
     .filter((c) => c.tenant_slug === tenantSlug)
     .forEach((c) => caseMap.set(c.customer_id, c));
 
   return customers
-    .map((c) => ({
-      ...c,
-      caseData: caseMap.get(c.id) || {
-        id: `case-${c.id}`,
-        tenant_slug: tenantSlug,
-        customer_id: c.id,
-        risk_tier: 'B' as RiskTier,
-        overdue_balance: c.current_receivable,
-        days_past_due: 0,
-        status: (c.current_receivable === 0 ? 'SETTLED' : 'OPEN') as CaseStatus,
-        next_followup_date: null,
-        last_template_id: null,
-        assigned_collector: 'فريق التحصيل',
-        updated_at: c.updated_at,
-      },
-    }))
-    .sort((a, b) => b.caseData.days_past_due - a.caseData.days_past_due);
+    .map((c) => {
+      const existingCase = caseMap.get(c.id);
+      const caseData: CollectionCase = existingCase
+        ? {
+            ...existingCase,
+            is_aging_classified:
+              existingCase.is_aging_classified ?? existingCase.risk_tier !== 'UNCLASSIFIED',
+          }
+        : {
+            id: `case-${c.id}`,
+            tenant_slug: tenantSlug,
+            customer_id: c.id,
+            risk_tier: 'UNCLASSIFIED' as RiskTier,
+            overdue_balance: Math.max(0, c.current_receivable),
+            days_past_due: null,
+            is_aging_classified: false,
+            status: (c.balance_side === 'CREDIT_ADVANCE'
+              ? 'CREDIT_REVIEW'
+              : c.current_receivable === 0
+                ? 'SETTLED'
+                : 'OPEN') as CaseStatus,
+            next_followup_date: null,
+            last_template_id: null,
+            assigned_collector: 'فريق التحصيل',
+            updated_at: c.updated_at,
+          };
+      return { ...c, caseData };
+    })
+    .sort((a, b) => (b.current_receivable || 0) - (a.current_receivable || 0));
 }
 
 export async function fetchTenantLedger(tenantSlug: string): Promise<{
@@ -691,28 +770,17 @@ export async function fetchTenantAiRevenue(tenantSlug: string): Promise<{
   };
 }
 
-/**
- * Mirrors PostgreSQL RPC `post_ar_recovery_settlement()` exactly:
- * - Enforces tenant_slug header vs payload isolation (ERRCODE 42501)
- * - Rejects negative amounts, invalid FX rates, or cash discount > 15%
- * - Atomic IndexedDB readwrite transaction simulating row-level FOR UPDATE lock
- * - Idempotency key guard preventing duplicate replay posting
- * - Posts immutable double-entry ledger lines
- */
 export async function executePostArRecoverySettlement(
   headerTenantSlug: string,
   payload: SettlementRpcPayload,
 ): Promise<SettlementRpcResult> {
   await ensureLedgerSeeded();
 
-  // 1. Strict RLS tenant check
   if (!headerTenantSlug || headerTenantSlug !== payload.p_tenant_slug) {
     throw new Error(
       `RLS_DENIED (42501): رفض الوصول — عدم تطابق tenant_slug (${payload.p_tenant_slug} مقابل ${headerTenantSlug})`,
     );
   }
-
-  // 2. Monetary & rule validation
   if (!['YER', 'SAR', 'USD'].includes(payload.p_currency)) {
     throw new Error('INVALID_CURRENCY (22023): العملة غير مدعومة، المسموح YER / SAR / USD');
   }
@@ -732,17 +800,13 @@ export async function executePostArRecoverySettlement(
     );
   }
 
-  // Try remote Supabase RPC first when configured
   const supabase = createTenantSupabaseClient(headerTenantSlug);
   if (supabase && isSupabaseConfigured()) {
     const { data, error } = await supabase.rpc('post_ar_recovery_settlement', payload);
-    if (error) {
-      throw new Error(error.message);
-    }
+    if (error) throw new Error(error.message);
     if (data) return data as SettlementRpcResult;
   }
 
-  // Local atomic IndexedDB transaction (simulating SECURITY DEFINER + FOR UPDATE lock)
   const db = await openLedgerDb();
   return new Promise<SettlementRpcResult>((resolve, reject) => {
     const tx = db.transaction(
@@ -795,6 +859,14 @@ export async function executePostArRecoverySettlement(
           );
           return;
         }
+        if (customer.balance_side === 'CREDIT_ADVANCE') {
+          failTx(
+            new Error(
+              'CREDIT_BALANCE_QUARANTINED: هذا الحساب رصيد دائن / سلفة سالبة ومُعزل للمراجعة — لا يُسوَّى كذمة مدينة متأخرة.',
+            ),
+          );
+          return;
+        }
 
         let discountGranted = 0;
         let totalReduction = 0;
@@ -825,7 +897,7 @@ export async function executePostArRecoverySettlement(
             id: barterId,
             tenant_slug: payload.p_tenant_slug,
             customer_id: customer.id,
-            customer_name: customer.customer_name,
+            customer_name: customer.customer_name_ar || customer.customer_name,
             asset_category: payload.p_barter_asset_category || 'أصول عينية متنوعة',
             asset_description: payload.p_barter_description || 'تسوية مقايضة عينية معتمدة',
             quantity: payload.p_barter_quantity && payload.p_barter_quantity > 0 ? payload.p_barter_quantity : 1,
@@ -883,7 +955,7 @@ export async function executePostArRecoverySettlement(
           tenant_slug: payload.p_tenant_slug,
           customer_id: customer.id,
           customer_code: customer.customer_code,
-          customer_name: customer.customer_name,
+          customer_name: customer.customer_name_ar || customer.customer_name,
           idempotency_key: payload.p_idempotency_key,
           settlement_type: payload.p_settlement_type,
           currency: payload.p_currency,
@@ -905,7 +977,8 @@ export async function executePostArRecoverySettlement(
         const updatedCustomer: CustomerAr = {
           ...customer,
           current_receivable: newBalance,
-          is_credit_blocked: newBalance === 0 ? false : newBalance > customer.credit_limit,
+          balance_side: newBalance === 0 ? 'ZERO' : 'DEBIT_AR',
+          is_credit_blocked: newBalance === 0 ? false : customer.credit_limit > 0 && newBalance > customer.credit_limit,
           updated_at: now,
         };
         custStore.put(updatedCustomer);
@@ -1000,21 +1073,30 @@ export async function updateCollectionCaseFollowup(
   });
 }
 
+export interface UpsertMasterCustomerInput {
+  customer_code: string;
+  is_derived_code: boolean;
+  customer_name_ar: string;
+  customer_name_en: string | null;
+  sector: string;
+  phone_raw: string | null;
+  phone_normalized: string | null;
+  address_text: string | null;
+  currency: CurrencyCode;
+  is_derived_currency: boolean;
+  credit_limit: number;
+  opening_balance: number; // SIGNED
+  balance_side: BalanceSide;
+  days_past_due: number | null;
+  risk_tier: RiskTier;
+  is_aging_classified: boolean;
+  notes?: string;
+}
+
 export async function upsertImportedCustomers(
   tenantSlug: string,
-  rows: Array<{
-    customer_code: string;
-    customer_name: string;
-    sector: string;
-    phone: string;
-    currency: CurrencyCode;
-    credit_limit: number;
-    current_receivable: number;
-    days_past_due: number;
-    risk_tier: RiskTier;
-    notes?: string;
-  }>,
-): Promise<{ inserted: number; updated: number }> {
+  rows: UpsertMasterCustomerInput[],
+): Promise<{ inserted: number; updated: number; creditQuarantined: number; netSum: number }> {
   await ensureLedgerSeeded();
   const existingCustomers = (await getAllFromStore('customers_ar')).filter(
     (c) => c.tenant_slug === tenantSlug,
@@ -1032,26 +1114,51 @@ export async function upsertImportedCustomers(
   const casesToPut: CollectionCase[] = [];
   let inserted = 0;
   let updated = 0;
+  let creditQuarantined = 0;
+  let netSum = 0;
   const now = new Date().toISOString();
 
   for (const row of rows) {
     const key = row.customer_code.trim().toUpperCase();
     const existing = byCode.get(key);
     const id = existing ? existing.id : generateUuid();
-    const isBlocked = row.current_receivable > row.credit_limit && row.current_receivable > 0;
+
+    // Preserve signed opening_balance faithfully; positive AR balance is strictly >= 0
+    const activeAr = row.opening_balance > 0 ? row.opening_balance : 0;
+    const isBlocked =
+      row.balance_side === 'DEBIT_AR' &&
+      row.credit_limit > 0 &&
+      activeAr > row.credit_limit;
+
+    if (row.balance_side === 'CREDIT_ADVANCE') creditQuarantined += 1;
+    netSum += row.opening_balance;
 
     const cust: CustomerAr = {
       id,
       tenant_slug: tenantSlug,
       customer_code: key,
-      customer_name: row.customer_name.trim(),
-      sector: row.sector.trim() || 'تجارة عامة',
-      phone: row.phone.trim(),
+      customer_name: row.customer_name_ar.trim(),
+      customer_name_ar: row.customer_name_ar.trim(),
+      customer_name_en: row.customer_name_en,
+      sector: row.sector.trim() || 'عملاء ميدو كلاود',
+      phone: row.phone_normalized || '',
+      phone_raw: row.phone_raw,
+      phone_normalized: row.phone_normalized,
+      address_text: row.address_text,
       currency: row.currency,
       credit_limit: Math.max(0, row.credit_limit),
-      current_receivable: Math.max(0, row.current_receivable),
+      opening_balance: row.opening_balance,
+      balance_side: row.balance_side,
+      current_receivable: activeAr,
       is_credit_blocked: isBlocked,
-      notes: row.notes || existing?.notes,
+      is_derived_code: row.is_derived_code,
+      is_derived_currency: row.is_derived_currency,
+      notes:
+        row.notes ||
+        existing?.notes ||
+        (row.balance_side === 'CREDIT_ADVANCE'
+          ? 'رصيد دائن / سلفة مستوردة من الماستر — قيد المراجعة'
+          : undefined),
       created_at: existing?.created_at || now,
       updated_at: now,
     };
@@ -1063,10 +1170,16 @@ export async function upsertImportedCustomers(
       tenant_slug: tenantSlug,
       customer_id: id,
       risk_tier: row.risk_tier,
-      overdue_balance: Math.max(0, row.current_receivable),
-      days_past_due: Math.max(0, Math.round(row.days_past_due)),
-      status: prevCase?.status || (row.current_receivable === 0 ? 'SETTLED' : 'OPEN'),
-      next_followup_date: prevCase?.next_followup_date || daysFromNow(3),
+      overdue_balance: activeAr,
+      days_past_due: row.days_past_due,
+      is_aging_classified: row.is_aging_classified,
+      status:
+        row.balance_side === 'CREDIT_ADVANCE'
+          ? 'CREDIT_REVIEW'
+          : row.opening_balance === 0
+            ? 'SETTLED'
+            : prevCase?.status || 'OPEN',
+      next_followup_date: prevCase?.next_followup_date || null,
       last_template_id: prevCase?.last_template_id || null,
       assigned_collector: prevCase?.assigned_collector || 'فريق التحصيل',
       updated_at: now,
@@ -1079,7 +1192,12 @@ export async function upsertImportedCustomers(
 
   await putManyToStore('customers_ar', customersToPut);
   await putManyToStore('collection_cases', casesToPut);
-  return { inserted, updated };
+  return {
+    inserted,
+    updated,
+    creditQuarantined,
+    netSum: Math.round(netSum * 100) / 100,
+  };
 }
 
 export async function postAiRevenueEntryLocal(
@@ -1204,4 +1322,23 @@ export async function buildTenantJsonBackup(tenantSlug: string): Promise<string>
     null,
     2,
   );
+}
+
+export async function buildTenantMasterCsvExportRows(
+  tenantSlug: string,
+): Promise<Record<string, unknown>[]> {
+  const customers = await fetchTenantCustomers(tenantSlug);
+  return customers.map((c) => ({
+    'رمز العميل': c.customer_code,
+    'الاسم بالعربي': c.customer_name_ar || c.customer_name,
+    'الاسم بالانجليزي': c.customer_name_en || '',
+    'رقم الهاتف': c.phone_normalized || c.phone_raw || '',
+    'العنوان': c.address_text || '',
+    'العملة': c.currency,
+    'حد الائتمان': c.credit_limit,
+    'الرصيد الافتتاحي': c.opening_balance,
+    'جانب الرصيد': c.balance_side,
+    'الرصيد الحالي المدين': c.current_receivable,
+    'تصنيف المخاطر': c.caseData.risk_tier,
+  }));
 }

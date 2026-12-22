@@ -14,6 +14,7 @@ import type {
   AiRevenueAllocation,
   AiRevenueEntry,
   ArRecoveryLedgerEntry,
+  BalanceSide,
   BarterSettlement,
   CurrencyCode,
   CustomerWithCase,
@@ -65,6 +66,7 @@ const RISK_LABEL: Record<RiskTier, string> = {
   B: 'فئة B · قابلة للتحصيل',
   C: 'فئة C · متأخرة',
   D: 'فئة D · حرجة',
+  UNCLASSIFIED: 'غير مصنف عمرياً',
 };
 
 const RISK_COLOR: Record<RiskTier, string> = {
@@ -72,6 +74,7 @@ const RISK_COLOR: Record<RiskTier, string> = {
   B: 'text-[#E8C962]',
   C: 'text-amber-300',
   D: 'text-red-300',
+  UNCLASSIFIED: 'text-[#94A8C4]',
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -82,6 +85,7 @@ const STATUS_LABEL: Record<string, string> = {
   DOUBTFUL: 'مشكوك فيها',
   SETTLED: 'مسددة',
   WRITTEN_OFF: 'معدومة',
+  CREDIT_REVIEW: 'مراجعة رصيد دائن',
 };
 
 export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps> = ({
@@ -107,31 +111,58 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
   onPostAiRevenue,
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('customers');
+  const [balanceView, setBalanceView] = useState<'ALL' | BalanceSide>('DEBIT_AR');
   const [search, setSearch] = useState('');
   const [tierFilter, setTierFilter] = useState<'ALL' | RiskTier>('ALL');
   const [currencyFilter, setCurrencyFilter] = useState<'ALL' | CurrencyCode>('ALL');
   const [blockedOnly, setBlockedOnly] = useState(false);
 
+  const sideCounts = useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    let zero = 0;
+    for (const c of customers) {
+      if (c.balance_side === 'DEBIT_AR') debit += 1;
+      else if (c.balance_side === 'CREDIT_ADVANCE') credit += 1;
+      else zero += 1;
+    }
+    return { debit, credit, zero, all: customers.length };
+  }, [customers]);
+
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return customers.filter((c) => {
+      if (balanceView !== 'ALL' && c.balance_side !== balanceView) return false;
       if (tierFilter !== 'ALL' && c.caseData.risk_tier !== tierFilter) return false;
       if (currencyFilter !== 'ALL' && c.currency !== currencyFilter) return false;
       if (blockedOnly && !c.is_credit_blocked) return false;
       if (q) {
-        const hay = `${c.customer_code} ${c.customer_name} ${c.sector} ${c.phone}`.toLowerCase();
+        const hay = `${c.customer_code} ${c.customer_name_ar || c.customer_name} ${c.customer_name_en || ''} ${c.address_text || ''} ${c.sector} ${c.phone_normalized || ''} ${c.phone_raw || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [customers, search, tierFilter, currencyFilter, blockedOnly]);
+  }, [customers, balanceView, search, tierFilter, currencyFilter, blockedOnly]);
+
+  const jumpToCreditQuarantine = () => {
+    setActiveTab('customers');
+    setBalanceView('CREDIT_ADVANCE');
+    setTierFilter('ALL');
+    setBlockedOnly(false);
+  };
+
+  const jumpToUnclassified = () => {
+    setActiveTab('customers');
+    setBalanceView('ALL');
+    setTierFilter('UNCLASSIFIED');
+    setBlockedOnly(false);
+  };
 
   return (
     <div className="min-h-screen bg-[#0A192F] text-[#E6EEF8] flex flex-col">
-      {/* Top Bar — clean 3-zone contract, <= 56px mobile height */}
+      {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-400/15 bg-[#0A192F]/95 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 lg:gap-8 lg:px-6">
-          {/* Zone 1: Single-line brand wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('customers')}
@@ -140,7 +171,6 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
             ميدو ارب
           </button>
 
-          {/* Zone 2: Desktop concise nav links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             <button
               type="button"
@@ -177,7 +207,6 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
             </button>
           </nav>
 
-          {/* Zone 3: Single primary action (+ install button only when browser fires installable) */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton />
             <button
@@ -192,9 +221,8 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-24 md:pb-10 lg:px-6 space-y-5">
-        {/* Workspace Context Toolbar (kept out of top bar per design contract) */}
+        {/* Context Toolbar */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <h1 className="text-xl font-bold tracking-tight text-[#E6EEF8] sm:text-2xl">
@@ -256,7 +284,7 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
           </div>
         </div>
 
-        {/* KPI Ribbon */}
+        {/* KPI Ribbon (Separated Debit AR / Credit Advances / Unclassified Aging) */}
         <KpiRibbon
           customers={customers}
           displayCurrency={displayCurrency}
@@ -266,12 +294,69 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
           isOfflineMode={isOfflineMode}
           onImmediateSync={onImmediateSync}
           onOpenOutbox={onOpenSecurity}
+          onJumpToCreditQuarantine={jumpToCreditQuarantine}
+          onJumpToUnclassified={jumpToUnclassified}
         />
 
-        {/* Active View */}
         {activeTab === 'customers' && (
           <section className="space-y-4">
-            {/* Filter Controls */}
+            {/* Balance Side Quarantine Tabs */}
+            <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-0.5">
+              <div className="inline-flex rounded-lg border border-slate-400/15 bg-[#112240] p-1">
+                <button
+                  type="button"
+                  onClick={() => setBalanceView('DEBIT_AR')}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    balanceView === 'DEBIT_AR'
+                      ? 'bg-[#C9A227] text-[#0A192F]'
+                      : 'text-[#94A8C4] hover:text-[#E6EEF8]'
+                  }`}
+                >
+                  الذمم المدينة الموجبة ({sideCounts.debit})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBalanceView('CREDIT_ADVANCE')}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    balanceView === 'CREDIT_ADVANCE'
+                      ? 'bg-sky-400 text-[#0A192F]'
+                      : 'text-[#94A8C4] hover:text-sky-200'
+                  }`}
+                >
+                  أرصدة دائنة / سلف للمراجعة ({sideCounts.credit})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBalanceView('ZERO')}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    balanceView === 'ZERO'
+                      ? 'bg-[#1D355C] text-[#E6EEF8]'
+                      : 'text-[#94A8C4] hover:text-[#E6EEF8]'
+                  }`}
+                >
+                  صفرية ({sideCounts.zero})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBalanceView('ALL')}
+                  className={`min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    balanceView === 'ALL'
+                      ? 'bg-[#1D355C] text-[#E6EEF8]'
+                      : 'text-[#94A8C4] hover:text-[#E6EEF8]'
+                  }`}
+                >
+                  الكل ({sideCounts.all})
+                </button>
+              </div>
+            </div>
+
+            {balanceView === 'CREDIT_ADVANCE' && (
+              <div className="rounded-lg border border-sky-400/30 bg-sky-950/30 px-4 py-3 text-xs text-sky-100">
+                هذه القائمة مخصصة لعزل <strong>الأرصدة الدائنة / السلف السالبة</strong> (مثل الدفعات المقدمة للعملاء). لا تُحتسب هذه الحسابات ضمن الذمم المتأخرة أو فرصة التحصيل حتى تتم مراجعتها ومقاصتها محاسبياً.
+              </div>
+            )}
+
+            {/* Search & Filters */}
             <div className="fiori-surface rounded-xl p-3.5">
               <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                 <div className="relative flex-1 min-w-0">
@@ -280,15 +365,14 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
                     type="search"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="ابحث بالاسم، رمز العميل، القطاع، أو الهاتف..."
+                    placeholder="ابحث بالاسم العربي أو الإنجليزي، الكود، العنوان، أو الهاتف..."
                     className="min-h-[42px] w-full rounded-lg border border-slate-400/20 bg-[#0A192F] pr-9 pl-3 text-sm text-[#E6EEF8] placeholder:text-[#6D84A5] focus:border-[#C9A227] focus:outline-none"
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Risk Tier Segmented Filter */}
-                  <div className="inline-flex rounded-lg bg-[#0A192F] p-1 border border-slate-400/12">
-                    {(['ALL', 'A', 'B', 'C', 'D'] as const).map((tier) => (
+                  <div className="inline-flex overflow-x-auto rounded-lg border border-slate-400/12 bg-[#0A192F] p-1">
+                    {(['ALL', 'A', 'B', 'C', 'D', 'UNCLASSIFIED'] as const).map((tier) => (
                       <button
                         key={tier}
                         type="button"
@@ -299,12 +383,11 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
                             : 'text-[#94A8C4] hover:text-[#E6EEF8]'
                         }`}
                       >
-                        {tier === 'ALL' ? 'الكل' : tier}
+                        {tier === 'ALL' ? 'الكل' : tier === 'UNCLASSIFIED' ? 'غير مصنف' : tier}
                       </button>
                     ))}
                   </div>
 
-                  {/* Currency Filter */}
                   <select
                     aria-label="تصفية حسب العملة"
                     value={currencyFilter}
@@ -317,7 +400,6 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
                     <option value="USD">USD</option>
                   </select>
 
-                  {/* Credit-blocked toggle */}
                   <button
                     type="button"
                     onClick={() => setBlockedOnly((v) => !v)}
@@ -327,13 +409,12 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
                         : 'border-slate-400/20 bg-[#0A192F] text-[#94A8C4] hover:text-[#E6EEF8]'
                     }`}
                   >
-                    المجمدة ائتمانياً فقط
+                    المجمدة ائتمانياً
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Loading / Empty / Data */}
             {loading ? (
               <div className="fiori-surface rounded-xl p-8 space-y-3">
                 {[1, 2, 3, 4].map((n) => (
@@ -343,14 +424,15 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
             ) : filteredCustomers.length === 0 ? (
               <div className="fiori-surface rounded-xl px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-[#E6EEF8]">
-                  لا توجد حسابات مطابقة لمعايير التصفية الحالية
+                  لا توجد حسابات مطابقة لمعايير العرض الحالية
                 </p>
                 <p className="mt-1 text-xs text-[#94A8C4]">
-                  جرّب تعديل البحث أو الفلاتر، أو قم باستيراد ملف CSV/XLSX جديد.
+                  جرّب التبديل بين تبويبات الأرصدة أو إعادة ضبط الفلاتر.
                 </p>
                 <button
                   type="button"
                   onClick={() => {
+                    setBalanceView('ALL');
                     setSearch('');
                     setTierFilter('ALL');
                     setCurrencyFilter('ALL');
@@ -358,167 +440,244 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
                   }}
                   className="mt-4 min-h-[40px] rounded-lg border border-[#C9A227]/40 px-4 text-xs font-semibold text-[#E8C962] hover:bg-[#C9A227]/10"
                 >
-                  إعادة ضبط الفلاتر
+                  عرض جميع الحسابات
                 </button>
               </div>
             ) : (
               <>
-                {/* Mobile Touch Cards (< md) — zero horizontal overflow at 360px */}
+                {/* Mobile Touch Cards (< md) */}
                 <div className="space-y-3 md:hidden">
-                  {filteredCustomers.map((c) => (
-                    <article
-                      key={c.id}
-                      className="fiori-surface rounded-xl p-4 space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="truncate text-sm font-bold text-[#E6EEF8]">
-                            {c.customer_name}
-                          </h3>
-                          <p className="mt-0.5 text-xs text-[#94A8C4]">
-                            <span className="font-mono text-[#E8C962]">{c.customer_code}</span>
-                            <span className="mx-1.5" aria-hidden="true">·</span>
-                            <span>{c.sector}</span>
-                          </p>
+                  {filteredCustomers.slice(0, 60).map((c) => {
+                    const hasPhone = Boolean((c.phone_normalized || c.phone || '').trim());
+                    const isCredit = c.balance_side === 'CREDIT_ADVANCE';
+                    return (
+                      <article key={c.id} className="fiori-surface rounded-xl p-4 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-bold text-[#E6EEF8]">
+                              {c.customer_name_ar || c.customer_name}
+                            </h3>
+                            <p className="mt-0.5 text-xs text-[#94A8C4]">
+                              <span className="font-mono text-[#E8C962]">{c.customer_code}</span>
+                              {c.address_text && (
+                                <>
+                                  <span className="mx-1.5" aria-hidden="true">·</span>
+                                  <span>{c.address_text}</span>
+                                </>
+                              )}
+                            </p>
+                          </div>
+                          <span className={`text-xs font-semibold shrink-0 ${RISK_COLOR[c.caseData.risk_tier]}`}>
+                            {c.caseData.risk_tier === 'UNCLASSIFIED' ? 'غير مصنف' : c.caseData.risk_tier}
+                          </span>
                         </div>
-                        <span className={`text-xs font-semibold shrink-0 ${RISK_COLOR[c.caseData.risk_tier]}`}>
-                          {c.caseData.risk_tier}
-                        </span>
-                      </div>
 
-                      <div className="grid grid-cols-2 gap-3 border-t border-slate-400/10 pt-2.5 text-xs">
-                        <div>
-                          <div className="text-[#6D84A5]">الذمة الحالية</div>
-                          <div className="mt-0.5 font-mono text-sm font-semibold text-[#E6EEF8] tabular-nums" dir="ltr">
-                            {formatMoney(c.current_receivable, c.currency)}
+                        <div className="grid grid-cols-2 gap-3 border-t border-slate-400/10 pt-2.5 text-xs">
+                          <div>
+                            <div className="text-[#6D84A5]">
+                              {isCredit ? 'رصيد دائن / سلفة' : 'الرصيد المستحق'}
+                            </div>
+                            <div
+                              className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
+                                isCredit ? 'text-sky-300' : 'text-[#E6EEF8]'
+                              }`}
+                              dir="ltr"
+                            >
+                              {formatMoney(isCredit ? c.opening_balance : c.current_receivable, c.currency)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[#6D84A5]">سقف الائتمان</div>
+                            <div className="mt-0.5 font-mono text-sm text-[#94A8C4] tabular-nums" dir="ltr">
+                              {formatMoney(c.credit_limit, c.currency)}
+                            </div>
                           </div>
                         </div>
-                        <div>
-                          <div className="text-[#6D84A5]">سقف الائتمان</div>
-                          <div className="mt-0.5 font-mono text-sm text-[#94A8C4] tabular-nums" dir="ltr">
-                            {formatMoney(c.credit_limit, c.currency)}
-                          </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#94A8C4]">
+                          <span className={isCredit ? 'text-sky-300' : c.is_credit_blocked ? 'text-amber-300 font-semibold' : 'text-emerald-300'}>
+                            {isCredit ? 'دائن للمراجعة' : c.is_credit_blocked ? 'مجمد ائتمانياً' : 'سقف سليم'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {c.caseData.days_past_due !== null
+                              ? `تأخير ${c.caseData.days_past_due} يوم`
+                              : 'بانتظار الأعمار'}
+                          </span>
+                          {!hasPhone && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-300">لا يوجد هاتف</span>
+                            </>
+                          )}
                         </div>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#94A8C4]">
-                        <span className={c.is_credit_blocked ? 'text-amber-300 font-semibold' : 'text-emerald-300'}>
-                          {c.is_credit_blocked ? 'مجمد ائتمانياً' : 'سقف سليم'}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>{STATUS_LABEL[c.caseData.status] || c.caseData.status}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">تأخير {c.caseData.days_past_due} يوم</span>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => onOpenSettlement(c)}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#C9A227] px-3 text-xs font-bold text-[#0A192F] active:scale-[0.99]"
-                        >
-                          <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
-                          <span>تسوية / مقايضة</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenWhatsApp(c)}
-                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-400/25 bg-[#0A192F] px-3 text-xs font-semibold text-[#E6EEF8] active:scale-[0.99]"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                          <span>واتساب</span>
-                        </button>
-                      </div>
-                    </article>
-                  ))}
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isCredit}
+                            onClick={() => onOpenSettlement(c)}
+                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#C9A227] px-3 text-xs font-bold text-[#0A192F] disabled:cursor-not-allowed disabled:bg-slate-700/60 disabled:text-slate-400"
+                          >
+                            <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                            <span>{isCredit ? 'موقوف للمراجعة' : 'تسوية / مقايضة'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenWhatsApp(c)}
+                            className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
+                              hasPhone
+                                ? 'border-slate-400/25 bg-[#0A192F] text-[#E6EEF8]'
+                                : 'border-amber-500/30 bg-amber-950/20 text-amber-200'
+                            }`}
+                          >
+                            <MessageCircle
+                              className={`h-3.5 w-3.5 shrink-0 ${hasPhone ? 'text-emerald-400' : 'text-amber-400'}`}
+                            />
+                            <span>{hasPhone ? 'واتساب' : 'بدون رقم'}</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                  {filteredCustomers.length > 60 && (
+                    <div className="text-center text-xs text-[#6D84A5] py-2">
+                      يُعرض أول 60 حساباً من {filteredCustomers.length} — استخدم البحث للتصفية السريعة.
+                    </div>
+                  )}
                 </div>
 
-                {/* Desktop Dense Tabular Grid (>= md) */}
+                {/* Desktop Tabular Grid (>= md) */}
                 <div className="hidden md:block fiori-surface overflow-hidden rounded-xl">
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[920px] border-collapse text-right text-xs">
+                    <table className="w-full min-w-[960px] border-collapse text-right text-xs">
                       <thead>
                         <tr className="border-b border-slate-400/15 bg-[#0E1E36] text-[#94A8C4]">
-                          <th className="px-4 py-3 font-medium">العميل</th>
-                          <th className="px-3 py-3 font-medium">المخاطر والحالة</th>
-                          <th className="px-3 py-3 font-medium">الرصيد المستحق</th>
+                          <th className="px-4 py-3 font-medium">العميل والعنوان</th>
+                          <th className="px-3 py-3 font-medium">التصنيف والحالة</th>
+                          <th className="px-3 py-3 font-medium">
+                            {balanceView === 'CREDIT_ADVANCE' ? 'الرصيد الدائن / السلفة' : 'الرصيد المستحق'}
+                          </th>
                           <th className="px-3 py-3 font-medium">سقف الائتمان</th>
-                          <th className="px-3 py-3 font-medium">أيام التأخير</th>
-                          <th className="px-3 py-3 font-medium">المتابعة القادمة</th>
+                          <th className="px-3 py-3 font-medium">عمر الدين</th>
+                          <th className="px-3 py-3 font-medium">الهاتف الموحد</th>
                           <th className="px-4 py-3 font-medium text-center">إجراءات</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-400/10">
-                        {filteredCustomers.map((c) => (
-                          <tr
-                            key={c.id}
-                            className="transition-colors hover:bg-[#172C50]/60"
-                          >
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-[#E6EEF8]">{c.customer_name}</div>
-                              <div className="mt-0.5 text-[11px] text-[#6D84A5]">
-                                <span className="font-mono text-[#E8C962]">{c.customer_code}</span>
-                                <span className="mx-1.5" aria-hidden="true">·</span>
-                                <span>{c.sector}</span>
-                              </div>
-                            </td>
-                            <td className="px-3 py-3">
-                              <div className={`font-semibold ${RISK_COLOR[c.caseData.risk_tier]}`}>
-                                {RISK_LABEL[c.caseData.risk_tier]}
-                              </div>
-                              <div className="mt-0.5 text-[11px] text-[#94A8C4]">
-                                <span>{STATUS_LABEL[c.caseData.status] || c.caseData.status}</span>
-                                {c.is_credit_blocked && (
-                                  <>
-                                    <span className="mx-1.5" aria-hidden="true">·</span>
-                                    <span className="text-amber-300 font-medium">مجمد ائتمانياً</span>
-                                  </>
+                        {filteredCustomers.slice(0, 100).map((c) => {
+                          const hasPhone = Boolean((c.phone_normalized || c.phone || '').trim());
+                          const isCredit = c.balance_side === 'CREDIT_ADVANCE';
+                          return (
+                            <tr key={c.id} className="transition-colors hover:bg-[#172C50]/60">
+                              <td className="px-4 py-3">
+                                <div className="font-semibold text-[#E6EEF8]">
+                                  {c.customer_name_ar || c.customer_name}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#6D84A5]">
+                                  <span className="font-mono text-[#E8C962]">{c.customer_code}</span>
+                                  {c.customer_name_en && (
+                                    <>
+                                      <span className="mx-1.5" aria-hidden="true">·</span>
+                                      <span dir="ltr">{c.customer_name_en}</span>
+                                    </>
+                                  )}
+                                  {c.address_text && (
+                                    <>
+                                      <span className="mx-1.5" aria-hidden="true">·</span>
+                                      <span>{c.address_text}</span>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3 py-3">
+                                <div className={`font-semibold ${RISK_COLOR[c.caseData.risk_tier]}`}>
+                                  {RISK_LABEL[c.caseData.risk_tier]}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#94A8C4]">
+                                  <span>{STATUS_LABEL[c.caseData.status] || c.caseData.status}</span>
+                                  {c.is_credit_blocked && (
+                                    <>
+                                      <span className="mx-1.5" aria-hidden="true">·</span>
+                                      <span className="text-amber-300 font-medium">مجمد ائتمانياً</span>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                              <td
+                                className={`px-3 py-3 font-mono text-sm font-semibold tabular-nums ${
+                                  isCredit ? 'text-sky-300' : 'text-[#E6EEF8]'
+                                }`}
+                                dir="ltr"
+                              >
+                                {formatMoney(
+                                  isCredit ? c.opening_balance : c.current_receivable,
+                                  c.currency,
                                 )}
-                              </div>
-                            </td>
-                            <td
-                              className="px-3 py-3 font-mono text-sm font-semibold text-[#E6EEF8] tabular-nums"
-                              dir="ltr"
-                            >
-                              {formatMoney(c.current_receivable, c.currency)}
-                            </td>
-                            <td
-                              className="px-3 py-3 font-mono text-[#94A8C4] tabular-nums"
-                              dir="ltr"
-                            >
-                              {formatMoney(c.credit_limit, c.currency)}
-                            </td>
-                            <td className="px-3 py-3 font-mono tabular-nums text-[#E6EEF8]">
-                              {c.caseData.days_past_due} يوم
-                            </td>
-                            <td className="px-3 py-3 text-[#94A8C4]">
-                              {formatDateAr(c.caseData.next_followup_date)}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="flex items-center justify-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenSettlement(c)}
-                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#C9A227] px-3 text-xs font-bold text-[#0A192F] transition-colors hover:bg-[#DDB73D] whitespace-nowrap"
-                                >
-                                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                                  <span>تسوية</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenWhatsApp(c)}
-                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-400/20 bg-[#0A192F] px-3 text-xs font-medium text-[#E6EEF8] transition-colors hover:border-emerald-400/50 whitespace-nowrap"
-                                >
-                                  <MessageCircle className="h-3.5 w-3.5 text-emerald-400" />
-                                  <span>واتساب</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                              <td className="px-3 py-3 font-mono text-[#94A8C4] tabular-nums" dir="ltr">
+                                {formatMoney(c.credit_limit, c.currency)}
+                              </td>
+                              <td className="px-3 py-3 text-[#94A8C4]">
+                                {c.caseData.days_past_due !== null ? (
+                                  <span className="font-mono tabular-nums text-[#E6EEF8]">
+                                    {c.caseData.days_past_due} يوم
+                                  </span>
+                                ) : (
+                                  <span>بانتظار الأعمار</span>
+                                )}
+                                {c.caseData.next_followup_date && (
+                                  <div className="mt-0.5 text-[11px] text-[#6D84A5]">
+                                    متابعة: {formatDateAr(c.caseData.next_followup_date)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-3 font-mono text-[11px]" dir="ltr">
+                                {hasPhone ? (
+                                  <span className="text-emerald-300">{c.phone_normalized || c.phone}</span>
+                                ) : (
+                                  <span className="text-amber-300">مفقود</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex items-center justify-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isCredit}
+                                    onClick={() => onOpenSettlement(c)}
+                                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#C9A227] px-3 text-xs font-bold text-[#0A192F] transition-colors hover:bg-[#DDB73D] disabled:cursor-not-allowed disabled:bg-slate-700/60 disabled:text-slate-400 whitespace-nowrap"
+                                  >
+                                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                                    <span>{isCredit ? 'مراجعة' : 'تسوية'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenWhatsApp(c)}
+                                    title={hasPhone ? 'فتح قوالب واتساب' : 'لا يوجد رقم هاتف موحد'}
+                                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                                      hasPhone
+                                        ? 'border-slate-400/20 bg-[#0A192F] text-[#E6EEF8] hover:border-emerald-400/50'
+                                        : 'border-amber-500/30 bg-amber-950/20 text-amber-200 hover:border-amber-400/60'
+                                    }`}
+                                  >
+                                    <MessageCircle
+                                      className={`h-3.5 w-3.5 ${hasPhone ? 'text-emerald-400' : 'text-amber-400'}`}
+                                    />
+                                    <span>{hasPhone ? 'واتساب' : 'بدون رقم'}</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
+                  {filteredCustomers.length > 100 && (
+                    <div className="border-t border-slate-400/15 bg-[#0E1E36] px-4 py-2.5 text-center text-xs text-[#6D84A5]">
+                      يُعرض أول 100 سجل من إجمالي {filteredCustomers.length.toLocaleString('en-US')} حساب — استخدم مربع البحث للوصول السريع.
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -539,7 +698,7 @@ export const CustomersReceivablesSuite: React.FC<CustomersReceivablesSuiteProps>
         )}
       </main>
 
-      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar (56px height, keeping total sticky <= 15% of viewport) */}
+      {/* Mobile Fixed Thumb-Zone Bottom Tab Bar */}
       <nav
         aria-label="التنقل الرئيسي للهاتف"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-400/15 bg-[#0A192F]/95 backdrop-blur-md md:hidden pb-safe"

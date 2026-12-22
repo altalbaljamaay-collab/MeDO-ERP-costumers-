@@ -1,6 +1,8 @@
 export type CurrencyCode = 'YER' | 'SAR' | 'USD';
 
-export type RiskTier = 'A' | 'B' | 'C' | 'D';
+export type RiskTier = 'A' | 'B' | 'C' | 'D' | 'UNCLASSIFIED';
+
+export type BalanceSide = 'DEBIT_AR' | 'CREDIT_ADVANCE' | 'ZERO';
 
 export type CaseStatus =
   | 'OPEN'
@@ -9,7 +11,8 @@ export type CaseStatus =
   | 'BARTER_PENDING'
   | 'DOUBTFUL'
   | 'SETTLED'
-  | 'WRITTEN_OFF';
+  | 'WRITTEN_OFF'
+  | 'CREDIT_REVIEW';
 
 export type SettlementType =
   | 'CASH_DISCOUNT'
@@ -29,13 +32,22 @@ export interface CustomerAr {
   id: string;
   tenant_slug: string;
   customer_code: string;
-  customer_name: string;
+  customer_name: string; // canonical display name (same as customer_name_ar)
+  customer_name_ar: string;
+  customer_name_en: string | null;
   sector: string;
-  phone: string;
+  phone: string; // normalized for quick display/link compatibility
+  phone_raw: string | null;
+  phone_normalized: string | null;
+  address_text: string | null;
   currency: CurrencyCode;
   credit_limit: number;
-  current_receivable: number;
+  opening_balance: number; // signed: >0 Debit AR, <0 Credit Advance, 0 Zero
+  balance_side: BalanceSide;
+  current_receivable: number; // non-negative active AR balance (>= 0)
   is_credit_blocked: boolean;
+  is_derived_code?: boolean;
+  is_derived_currency?: boolean;
   notes?: string;
   created_at: string;
   updated_at: string;
@@ -47,7 +59,8 @@ export interface CollectionCase {
   customer_id: string;
   risk_tier: RiskTier;
   overdue_balance: number;
-  days_past_due: number;
+  days_past_due: number | null; // null when aging/invoice dates are not attached
+  is_aging_classified: boolean;
   status: CaseStatus;
   next_followup_date: string | null;
   last_template_id: string | null;
